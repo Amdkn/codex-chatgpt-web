@@ -191,7 +191,32 @@ export function evaluateCapabilityReadiness(
 
   if (expectedOrigin) {
     const expected = originOfUrl(expectedOrigin);
-    const actual = originOfUrl(observation.origin || observation.url);
+    const rawUrl = (observation.origin || observation.url || "").trim();
+    const isTransientBlank =
+      !rawUrl ||
+      rawUrl === "about:blank" ||
+      rawUrl.startsWith("about:blank");
+    if (isTransientBlank && elapsedMs < hydrationBudgetMs) {
+      return {
+        status: "NOT_READY",
+        executionAllowed: false,
+        authState: "UNKNOWN",
+        composerState: "NOT_READY",
+        sidebarState: "DEFERRED",
+        conversationState,
+        primaryComposerMatched: false,
+        semanticComposerMatched: false,
+        selectorDriftDetected: false,
+        resolvedComposerSelector: null,
+        reason: "TRANSIENT_ORIGIN_LOADING",
+        attempts,
+        elapsedMs,
+        observedUrl: observation.url || rawUrl,
+        readyState: observation.ready_state,
+        observation,
+      };
+    }
+    const actual = originOfUrl(rawUrl);
     if (!actual || actual !== expected) {
       return {
         status: "EFFECT_UNKNOWN",

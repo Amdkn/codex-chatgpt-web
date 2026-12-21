@@ -244,4 +244,74 @@ describe("Temporal Awareness — waitForCapabilityReady", () => {
     expect(confirmedDecision.allowRetry).toBe(false);
     expect(confirmedDecision.status).toBe("CONFIRMED");
   });
+
+  test("transient about:blank during new tab open yields NOT_READY within hydration budget then READY", async () => {
+    let clock = 0;
+    let calls = 0;
+    const sleeps: number[] = [];
+
+    const snap = await waitForCapabilityReady({
+      service: "chatgpt",
+      expectedOrigin: "https://chatgpt.com",
+      maxWaitMs: 6000,
+      hydrationBudgetMs: 3000,
+      nowFn: () => clock,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+      probe: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            observation: makeObs({
+              url: "about:blank",
+              origin: "",
+              pathname: "",
+              ready_state: "loading",
+              auth_indicator: "unknown",
+            }),
+          };
+        }
+        return {
+          observation: makeObs({
+            url: "https://chatgpt.com/c/6b2958b1-2198-83e9-9cb3-bc2042686eaa",
+            origin: "https://chatgpt.com",
+            pathname: "/c/6b2958b1-2198-83e9-9cb3-bc2042686eaa",
+            ready_state: "complete",
+            auth_indicator: "authenticated",
+            composer_present: true,
+          }),
+          primaryComposerPresent: false,
+          semanticComposerMatches: [
+            { selector: "#prompt-textarea", isPrimary: true, present: false },
+            {
+              selector: 'form [contenteditable="true"][role="textbox"]',
+              isPrimary: false,
+              present: true,
+            },
+          ],
+        };
+      },
+    });
+
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([200]);
+    expect(snap.status).toBe("READY");
+    expect(snap.executionAllowed).toBe(true);
+    expect(snap.selectorDriftDetected).toBe(true);
+
+    const expiredBlank = evaluateCapabilityReadiness({
+      service: "chatgpt",
+      expectedOrigin: "https://chatgpt.com",
+      elapsedMs: 4000,
+      hydrationBudgetMs: 3000,
+      observation: makeObs({
+        url: "about:blank",
+        origin: "",
+        ready_state: "loading",
+      }),
+    });
+    expect(expiredBlank.status).toBe("EFFECT_UNKNOWN");
+  });
 });
