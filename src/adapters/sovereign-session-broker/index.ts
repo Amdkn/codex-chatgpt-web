@@ -27,6 +27,12 @@ export interface BrowserObservation {
   stop_visible?: boolean;
   streaming_active?: boolean;
   captcha_detected?: boolean;
+  sidebar_loading?: boolean;
+  primary_composer_present?: boolean;
+  semantic_composer_present?: boolean;
+  resolved_composer_selector?: string | null;
+  custom_present?: boolean;
+  custom_text?: string | null;
   turn_counts: { user: number; assistant: number };
   last_user_text: string;
   last_user_hash: string;
@@ -241,8 +247,13 @@ export const WEB_SERVICE_ADAPTERS: Record<SupportedWebService, WebServiceAdapter
     service: "chatgpt",
     origin: "https://chatgpt.com",
     newChatUrl: "https://chatgpt.com/",
-    composerSelectors: ["#prompt-textarea", '[contenteditable="true"].ProseMirror', "textarea"],
-    sendSelectors: ['button[data-testid="send-button"]', 'button[aria-label*="Send"]', 'button[aria-label*="Envoyer"]'],
+    composerSelectors: [
+      'form [contenteditable="true"][role="textbox"]',
+      'div.ProseMirror[contenteditable="true"]',
+      '[contenteditable="true"][data-lexical-editor="true"]',
+      "#prompt-textarea",
+    ],
+    sendSelectors: ['button[data-testid="send-button"]', 'form button[type="submit"]', 'button[aria-label*="Send"]', 'button[aria-label*="Envoyer"]'],
   },
   gemini: {
     service: "gemini",
@@ -348,3 +359,5 @@ export function createPreSubmitCheckpoint(params: {
     recordedAt: new Date().toISOString(),
   };
 }
+
+export * from "./temporal-readiness";
