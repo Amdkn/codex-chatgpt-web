@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
+const os = require("node:os");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 
@@ -543,13 +544,120 @@ async function probeLocalChromeCdp(
   };
 }
 
-async function resolvePreferredCdpEndpoint(fallbackElectronCdpPort, localChromePort = resolveLocalChromeCdpPort()) {
-  const preferLocal = process.env.ASPACE_PREFER_LOCAL_CHROME !== "0";
-  if (preferLocal) {
-    const probe = await probeLocalChromeCdp(localChromePort);
-    if (probe.available) {
+
+const VALID_SESSION_MODES = new Set(["elephant", "goldfish", "sandbox"]);
+
+class SovereignChromeUnavailableError extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.name = "SovereignChromeUnavailableError";
+    this.code = details.code || "ELECTRON_FALLBACK_FORBIDDEN";
+    this.details = details;
+  }
+}
+
+function assertExplicitSessionModeTransition(currentMode, nextMode, explicitApproval = false) {
+  if (!VALID_SESSION_MODES.has(currentMode) || !VALID_SESSION_MODES.has(nextMode)) {
+    throw new SovereignChromeUnavailableError("Invalid session mode", {
+      code: "INVALID_SESSION_MODE",
+      currentMode,
+      nextMode,
+    });
+  }
+  if (currentMode !== nextMode && explicitApproval !== true) {
+    throw new SovereignChromeUnavailableError(
+      `Silent session mode transition forbidden: ${currentMode} -> ${nextMode}`,
+      { code: "SILENT_MODE_TRANSITION_FORBIDDEN", currentMode, nextMode },
+    );
+  }
+  return true;
+}
+
+function readAmfRuntimeJson(runtimePath = process.env.ASPACE_DC_RUNTIME_JSON || path.join(os.homedir(), ".aspace", "dc", "run", "runtime.json")) {
+  try {
+    if (!fs.existsSync(runtimePath)) return null;
+    const raw = JSON.parse(fs.readFileSync(runtimePath, "utf8"));
+    return raw && typeof raw === "object" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+async function probeAmfM1ChromeBridge(options = {}) {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const runtime = options.runtime ?? readAmfRuntimeJson(options.runtimePath);
+  const sessionPort = options.sessionPort ?? runtime?.ports?.session;
+  if (!sessionPort) {
+    return { available: false, transport: "amf-m1-native-messaging", reason: "amf-m1-port-unavailable" };
+  }
+  try {
+    const health = await (options.httpGetJsonFn ?? ((port, urlPath, ms) => httpRequestJson(port, urlPath, "GET", ms)))(sessionPort, "/health", timeoutMs);
+    const workerUp = health?.worker === "UP";
+    const domReady = health?.capabilities?.["browser.dom.action"] === "AVAILABLE";
+    const tabsReady = health?.capabilities?.["browser.tabs.read"] === "AVAILABLE";
+    if (workerUp && (domReady || tabsReady)) {
+      return {
+        available: true,
+        transport: "amf-m1-native-messaging",
+        sessionPort,
+        endpoint: `http://127.0.0.1:${sessionPort}`,
+        workerRef: health.worker_ref ?? null,
+        fencingToken: health.fencing_token ?? null,
+        capabilities: health.capabilities,
+        presence: health.presence ?? null,
+        browser: "Chrome (AMF M1 Native Messaging / Elephant)",
+      };
+    }
+    return {
+      available: false,
+      transport: "amf-m1-native-messaging",
+      sessionPort,
+      reason: health?.degraded_reason || "amf-m1-worker-down",
+      health,
+    };
+  } catch (err) {
+    return {
+      available: false,
+      transport: "amf-m1-native-messaging",
+      sessionPort,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function resolvePreferredCdpEndpoint(fallbackElectronCdpPort, localChromePort = resolveLocalChromeCdpPort(), options = {}) {
+  const sessionMode = String(options.sessionMode || process.env.ASPACE_SESSION_MODE || "elephant").toLowerCase();
+  if (!VALID_SESSION_MODES.has(sessionMode)) {
+    throw new SovereignChromeUnavailableError(`Unsupported session mode: ${sessionMode}`, { code: "INVALID_SESSION_MODE", sessionMode });
+  }
+
+  // 1. Sovereign Elephant preferred path: AMF M1 Chrome Native Messaging
+  if (sessionMode === "elephant" && options.preferAmfM1 !== false) {
+    const m1 = await (options.probeAmfM1Fn ?? probeAmfM1ChromeBridge)(options.amfM1Options);
+    if (m1 && m1.available) {
+      return {
+        mode: "amf-m1-elephant",
+        sessionMode: "elephant",
+        transport: "amf-m1-native-messaging",
+        sessionPort: m1.sessionPort,
+        endpoint: m1.endpoint,
+        workerRef: m1.workerRef,
+        fencingToken: m1.fencingToken,
+        cdpPort: null,
+        webSocketDebuggerUrl: null,
+        browser: m1.browser,
+      };
+    }
+  }
+
+  // 2. Explicit local Chrome CDP attachment (same real Chrome profile when authorized)
+  const preferLocal = options.preferLocalChrome ?? (process.env.ASPACE_PREFER_LOCAL_CHROME !== "0");
+  if (preferLocal && sessionMode !== "goldfish") {
+    const probe = await (options.probeCdpFn ?? probeLocalChromeCdp)(localChromePort);
+    if (probe && probe.available) {
       return {
         mode: "local-chrome",
+        sessionMode,
         transport: probe.transport,
         cdpPort: probe.cdpPort,
         endpoint: probe.endpoint,
@@ -558,14 +666,31 @@ async function resolvePreferredCdpEndpoint(fallbackElectronCdpPort, localChromeP
       };
     }
   }
-  return {
-    mode: "electron-webview",
-    transport: "electron",
-    cdpPort: fallbackElectronCdpPort,
-    endpoint: `http://127.0.0.1:${fallbackElectronCdpPort}`,
-    webSocketDebuggerUrl: null,
-    browser: "Electron",
-  };
+
+  // 3. NO silent fallback to Electron in elephant/goldfish modes!
+  const allowExplicitSandboxElectron =
+    sessionMode === "sandbox" && options.allowSandboxElectron === true && Boolean(fallbackElectronCdpPort);
+  if (allowExplicitSandboxElectron) {
+    return {
+      mode: "sandbox-electron-webview",
+      sessionMode: "sandbox",
+      transport: "electron-sandbox",
+      cdpPort: fallbackElectronCdpPort,
+      endpoint: `http://127.0.0.1:${fallbackElectronCdpPort}`,
+      webSocketDebuggerUrl: null,
+      browser: "Electron (explicit sandbox only)",
+    };
+  }
+
+  throw new SovereignChromeUnavailableError(
+    `Authenticated Chrome unavailable for sessionMode=${sessionMode}; silent fallback to Electron is forbidden.`,
+    {
+      code: "ELECTRON_FALLBACK_FORBIDDEN",
+      sessionMode,
+      localChromePort,
+      fallbackElectronSuppressed: true,
+    },
+  );
 }
 
 function sameOriginHost(targetUrl, desiredUrl) {
@@ -761,6 +886,10 @@ function launchLocalChromeWithCdp(options = {}) {
 
 module.exports = {
   DEFAULT_CHROME_PROFILE,
+  SovereignChromeUnavailableError,
+  assertExplicitSessionModeTransition,
+  probeAmfM1ChromeBridge,
+  readAmfRuntimeJson,
   DEFAULT_LOCAL_CHROME_CDP_PORT,
   closeEmbeddedChrome,
   embedPlatformInElectronWindow,

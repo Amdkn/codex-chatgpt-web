@@ -96,18 +96,27 @@ test("probeLocalChromeCdp detects running local Chrome CDP and resolves preferre
     assert.equal(probe.cdpPort, mock.port);
     assert.match(probe.webSocketDebuggerUrl, /^ws:\/\/127\.0\.0\.1:/);
 
-    const resolved = await resolvePreferredCdpEndpoint(45555, mock.port);
+    const resolved = await resolvePreferredCdpEndpoint(45555, mock.port, { preferAmfM1: false });
     assert.equal(resolved.mode, "local-chrome");
     assert.equal(resolved.cdpPort, mock.port);
+
+    // Default elephant mode prioritizes live AMF M1 Native Messaging when active
+    const m1OrLocal = await resolvePreferredCdpEndpoint(45555, mock.port);
+    assert.ok(["amf-m1-elephant", "local-chrome"].includes(m1OrLocal.mode));
   } finally {
     await mock.close();
   }
 });
 
-test("resolvePreferredCdpEndpoint falls back cleanly to electron-webview when Chrome CDP is absent", async () => {
+test("resolvePreferredCdpEndpoint forbids silent electron-webview fallback in elephant mode", async () => {
   const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "aspace-no-cdp-"));
-  const resolved = await resolvePreferredCdpEndpoint(45555, 59999);
-  assert.equal(typeof resolved.mode, "string");
+  await assert.rejects(
+    () => resolvePreferredCdpEndpoint(45555, 59999, {
+      sessionMode: "elephant",
+      probeAmfM1Fn: async () => ({ available: false, reason: "m1-unavailable" }),
+    }),
+    (err) => err && err.code === "ELECTRON_FALLBACK_FORBIDDEN",
+  );
   assert.equal(readDevToolsActivePort(emptyDir), null);
   fs.rmSync(emptyDir, { recursive: true, force: true });
 });

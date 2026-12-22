@@ -9,8 +9,14 @@
   "holon_owner": "S1-RICK",
   "capabilities": [
     "lfm3_mimi_gliner_needle",
-    "freecloud_3in1_failover"
+    "freecloud_3in1_failover",
+    "model_session_broker_multimodel",
+    "amf_m1_native_messaging",
+    "zero_electron_silent_fallback",
+    "exact_effect_reconciliation"
   ],
+  "session_modes": ["elephant", "goldfish", "sandbox"],
+  "supported_web_services": ["chatgpt", "gemini", "claude", "notebooklm"],
   "a0_integration_target": "01_Forkable/FKB01_Inference/03_Inference_FreeCloud/aspace_freecloud_gateway.py",
   "egm_gateway_endpoint": "http://127.0.0.1:31415/v1/chat/completions",
   "shared_brain_path": "00_Memoire/shared_brain/memory.jsonl",
