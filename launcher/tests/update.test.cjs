@@ -17,6 +17,37 @@ const {
   validateReleaseAssetUrl,
 } = require("../electron/update.cjs");
 
+// Aspace zero-telemetry policy (ae81585): the updater never contacts GitHub releases unless
+// ASPACE_ALLOW_EXTERNAL_UPDATE=1 is set explicitly. That policy is asserted by its own test
+// below; the updater-mechanics tests in this file run with the explicit opt-in. node --test
+// runs each file in its own process, so this opt-in never leaks into other test files.
+const POLICY_ENV = "ASPACE_ALLOW_EXTERNAL_UPDATE";
+process.env[POLICY_ENV] = "1";
+
+test("zero-telemetry policy keeps external update checks disabled unless explicitly allowed", async () => {
+  const options = {
+    currentVersion: "1.1.4",
+    platform: "linux",
+    arch: "x64",
+    packaged: true,
+    executablePath: "/tmp/launcher",
+    runtimeExecutable: "/tmp/bun",
+    logsDirectory: "/tmp/logs",
+    publish: () => {},
+    dependencies: { fetchRelease: async () => { throw new Error("must not phone home"); } },
+  };
+  for (const value of [undefined, "", "0", "true", "yes"]) {
+    if (value === undefined) delete process.env[POLICY_ENV];
+    else process.env[POLICY_ENV] = value;
+    try {
+      const controller = createUpdateController(options);
+      assert.deepEqual(await controller.checkOnce(), { status: "disabled" }, `value ${String(value)}`);
+    } finally {
+      process.env[POLICY_ENV] = "1";
+    }
+  }
+});
+
 test("Linux auto-update fails closed without the stable installer wrapper", () => {
   const previousAppImage = process.env.CODEX_WEB_GPT_APPIMAGE;
   const previousWrapper = process.env.CODEX_WEB_GPT_LAUNCHER_EXECUTABLE;
